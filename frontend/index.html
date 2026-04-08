@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>
+            Grrenhouse controling system
+        </title>
+    </head>
+    <body>
+        <h1>
+            Smart grrenhouse controling system is operating
+        </h1>
+        <h2>The last measurements</h2>
+        <p>Temperature:<strong id="temp"></strong> 'C</p>
+        <h2>Managment</h2>
+        <button onclick="updateData()">Update data</button>
+        
+        <h2>
+            
+            <a href="http://localhost:8080/api/sensors">Датчики</a>
+            <br>
+            <a href="http://localhost:8080/api/measurements?sensor_id=1">Измерения датчика 1</a>
+        </h2>
+        <script>
+            async function updateData(){
+                const response=await fetch('/api/measurements?sensor_id=1&limit=1');
+                const data=await response.json();
+                document.getElementById("temp").textContent=data[0].value;
+
+            }
+            updateData()
+        </script>
+
+    </body>
+</html>

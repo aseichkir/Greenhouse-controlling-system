@@ -1,0 +1,8 @@
+venv/
+
+*.db
+
+*.pyc
+
+.vscode/
+.idea/
