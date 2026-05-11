@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>Register</title>
+    </head>
+    <body>
+        <div class="register_container">
+            <h1>Регистрация</h1>
+            <input type="email" id="email" placeholder="email" autocomplete="email">
+            <input type="password" id="password" placeholder="password" autocomplete="new-password">
+            <button onclick="register()">Зарегистрироваться</button>
+            <div class="error" id="errorMessage"></div>
+            <div id="secretContainer">
+                <div class="secret-box">
+                    <strong>Ваш секрет для Google Autenticator</strong><br>
+                    <span id="totpSecret"></span>
+                </div>
+                
+            </div>
+            <div class="login-link">Уже есть аккаунт?<a href="/">Войти</a></div>
+
+        </div>
+        <script>
+            async function register() {
+                const email=document.getElementById('email').value;
+                const password=document.getElementById('password').value;
+                const secretContainer=document.getElementById('secretContainer').value;
+                const errorDiv=document.getElementById('errorMessage');
+                errorDiv.textContent='';
+                if (!email || !password){
+                    errorDiv.textContent='Заполните все поля!';
+                    return;
+                }
+                try{
+                    const response=await fetch('/auth/register', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({email, password})
+
+                    });
+                    const data=await response.json();
+                    if (response.ok){
+                        document.getElementById('totpSecret').textContent=data.totp_secret;
+                        document.getElementById('email').value = '';
+                        document.getElementById('password').value = '';
+                    }else{
+                        errorDiv.textContent=data.error || 'Ошибка входа';
+                    }
+                }catch(error){
+                    errorDiv.textContent='Ошибка соединения с сервером';
+                }
+            }
+        </script>
+    </body>
+
+</html>

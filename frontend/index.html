@@ -1,34 +1,355 @@
 <!DOCTYPE html>
 <html>
-    <head>
-        <title>
-            Grrenhouse controling system
-        </title>
-    </head>
-    <body>
-        <h1>
-            Smart grrenhouse controling system is operating
-        </h1>
-        <h2>The last measurements</h2>
-        <p>Temperature:<strong id="temp"></strong> 'C</p>
-        <h2>Managment</h2>
-        <button onclick="updateData()">Update data</button>
+<head>
+    <title>Greenhouse controling system</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        h1 {
+            text-align: center;
+            font-size: 32px;
+        }
+        button {
+            background: burlywood;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+        }
+        .card {
+            border: 1px solid #ddd;
+            border-radius: 10px;
+            padding: 15px;
+            margin: 20px 0;
+            background: #f9f9f9;
+        }
+        .alert {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 5px;
+        }
+        .alert.warning {
+            background: #fff3cd;
+            border-left: 4px solid #ffc107;
+        }
+        .alert.critical {
+            background: #f8d7da;
+            border-left: 4px solid #dc3545;
+            color: #721c24;
+        }
+        #alert_list {
+            min-height: 100px;
+        }
+        canvas {
+            max-width: 100%;
+            max-height: 400px;
+        }
+        .dashboard-container {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            margin: 20px 0;
+        }
+        .left-column {
+            background: #f9f9f9;
+            padding: 15px;
+            border-radius: 10px;
+        }
         
-        <h2>
-            
-            <a href="http://localhost:8080/api/sensors">Датчики</a>
-            <br>
-            <a href="http://localhost:8080/api/measurements?sensor_id=1">Измерения датчика 1</a>
-        </h2>
-        <script>
-            async function updateData(){
-                const response=await fetch('/api/measurements?sensor_id=1&limit=1');
-                const data=await response.json();
-                document.getElementById("temp").textContent=data[0].value;
+        .right-column {
+            background: #f9f9f9;
+            padding: 15px;
+            border-radius: 10px;
+        }
+        .right-column canvas {
+            width: 100%;
+            max-height: 300px;
+        }
+    </style>
+</head>
+<body>
+    
+    <h1>🌡️ Smart greenhouse controling system is operating</h1>
+    
+    <div class="card">
+        <h2>The last measurements</h2>
+        <p>Temperature: <strong id="temp"></strong> °C</p>
+        <p>Humidity: <strong id="hum"></strong> %</p>
+        <button onclick="updateData()">Update data</button>
+    </div>
 
+    <div class="dashboard-container">
+        <div class="left-column">
+            <div class="card">
+                <h2>💧 График влажности</h2>
+                <canvas id="humChart"></canvas>
+            </div>
+        </div>
+        <div class="right-column">
+            <div class="card">
+                <h2>📈 График температуры</h2>
+                <canvas id="tempChart"></canvas>
+            </div>
+        </div>
+    </div>
+    
+    
+    
+    <div class="card">
+        <h2>⚠️ Последние угрозы</h2>
+        <div id="alert_list">
+            <p>Загрузка...</p>
+        </div>
+    </div>
+    <div class="card">
+        <h2>🔗 Links</h2>
+        <a href="http://localhost:8080/api/sensors">Датчики</a>
+        <br>
+        <a href="http://localhost:8080/api/measurements?sensor_id=1">Измерения датчика 1</a>
+        <br>
+        <a href="http://localhost:8080/api/measurements?sensor_id=2">Измерения датчика 2</a>
+        <br>
+        <a href="http://localhost:8080/api/users">Пользователи</a>
+        <br>
+        <a href="http://localhost:8080/api/alerts">Угрозы</a>
+    </div>
+    <script>
+        let socket;
+        let tempChart;
+        let humChart;
+
+        async function checkAuth() {
+            const userId = localStorage.getItem('user_id');
+            if (!userId) {
+                window.location.href = '/';
+                return false;
             }
-            updateData()
-        </script>
+            
+            try {
+                const response = await fetch(`/api/check_session?user_id=${userId}`);
+                if (!response.ok) {
+                    localStorage.removeItem('user_id');
+                    localStorage.removeItem('user_email');
+                    window.location.href = '/';
+                    return false;
+                }
+            } catch (error) {
+                window.location.href = '/';
+                return false;
+            }
+            return true;
+        }
 
-    </body>
+
+        function init_chart(canvasId, label, borderColor, minY, maxY) {
+            const ctx = document.getElementById(canvasId).getContext("2d");
+            return new Chart(ctx, {  // ← возвращаем объект!
+                type: 'line',
+                data: {
+                    labels: [],
+                    datasets: [{
+                        label: label,
+                        data: [],
+                        borderColor: borderColor,
+                        backgroundColor: borderColor + '20',
+                        tension: 0.3,
+                        fill: true
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: true,
+                    scales: {
+                        y: {
+                            title: { display: true, text: label },
+                            min: minY,
+                            max: maxY
+                        },
+                        x: {
+                            title: { display: true, text: 'Время' }
+                        }
+                    }
+                }
+            });
+        }
+
+
+        function addPointToChart(chart, measurement) {
+            const time = new Date(measurement.timestamp).toLocaleTimeString();
+            
+            chart.data.labels.push(time);
+            chart.data.datasets[0].data.push(measurement.value);
+            
+            if (chart.data.labels.length > 20) {
+                chart.data.labels.shift();
+                chart.data.datasets[0].data.shift();
+            }
+            
+            chart.update();
+        }
+
+        async function loadHistory(sensor_id, chart) {
+            try {
+                const userId = localStorage.getItem('user_id');
+                if (!userId) return;
+                
+                const response = await fetch(`/api/measurements?sensor_id=${sensor_id}&limit=20&user_id=${userId}`);
+                const data = await response.json();
+                
+                if (data.length === 0) return;
+                
+                for (let i = data.length - 1; i >= 0; i--) {
+                    const time = new Date(data[i].timestamp).toLocaleTimeString();
+                    chart.data.labels.push(time);
+                    chart.data.datasets[0].data.push(data[i].value);
+                }
+                chart.update();
+                
+                if (sensor_id === 1) {
+                    document.getElementById('temp').textContent = data[0].value;
+                }
+                if (sensor_id === 2) {
+                    document.getElementById('hum').textContent = data[0].value;
+                }
+                
+            } catch (error) {
+                console.error('Ошибка загрузки истории датчика', sensor_id, error);
+            }
+        }
+        
+        // ========== WEBSOCKET ==========
+        function connectWebSocket() {
+            socket = new WebSocket('ws://localhost:8080/ws');
+            
+            socket.onopen = function() {
+                console.log('✅ WebSocket подключен');
+            };
+            
+            socket.onmessage = function(event) {
+                const data = JSON.parse(event.data);
+                console.log('📨 Получено:', data);
+                
+                if (data.type === 'new_measurement') {
+                    // Определяем, в какой график добавлять
+                    if (data.data.sensor_id === 1) {
+                        addPointToChart(tempChart, data.data);
+                        document.getElementById('temp').textContent = data.data.value;
+                    } else if (data.data.sensor_id === 2) {
+                        addPointToChart(humChart, data.data);
+                        document.getElementById('hum').textContent = data.data.value;
+                    }
+                }
+                else if (data.type === 'new_alert') {
+                    addAlertToPage(data.data);
+                }
+            };
+            
+            socket.onerror = function(error) {
+                console.error('❌ WebSocket ошибка:', error);
+            };
+            
+            socket.onclose = function() {
+                console.log('❌ WebSocket отключен, переподключение через 3 секунды...');
+                setTimeout(connectWebSocket, 3000);
+            };
+        }
+        
+        // ========== ДОБАВЛЕНИЕ АЛЕРТА ==========
+        function addAlertToPage(alert) {
+            const alertsDiv = document.getElementById('alert_list');
+            
+            if (alertsDiv.innerHTML === '<p>Загрузка...</p>' || alertsDiv.innerHTML === '<p>✅ Нет алертов</p>') {
+                alertsDiv.innerHTML = '';
+            }
+            
+            const alertEl = document.createElement('div');
+            alertEl.className = `alert ${alert.severity}`;
+            const time = new Date(alert.timestamp).toLocaleTimeString();
+            
+            let severityText = alert.severity === 'critical' ? '🔴 КРИТИЧНО' : '⚠️ ВНИМАНИЕ';
+            alertEl.innerHTML = `
+                <strong>${severityText}</strong><br>
+                ${alert.message}<br>
+                <small>${time}</small>
+            `;
+            
+            alertsDiv.insertBefore(alertEl, alertsDiv.firstChild);
+            
+            while (alertsDiv.children.length > 10) {
+                alertsDiv.removeChild(alertsDiv.lastChild);
+            }
+        }
+        
+        // ========== ЗАГРУЗКА ИСТОРИИ АЛЕРТОВ ==========
+        async function loadAlertsHistory() {
+            try {
+                const userId = localStorage.getItem('user_id');
+                if (!userId) return;
+                
+                const response = await fetch(`/api/alerts?limit=10&user_id=${userId}`);
+                const alerts = await response.json();
+                
+                const alertsDiv = document.getElementById('alert_list');
+                
+                if (!alerts || alerts.length === 0) {
+                    alertsDiv.innerHTML = '<p>✅ Нет алертов</p>';
+                    return;
+                }
+                
+                alertsDiv.innerHTML = '';
+                for (let i = alerts.length - 1; i >= 0; i--) {
+                    addAlertToPage(alerts[i]);
+                }
+            } catch (error) {
+                console.error('Ошибка загрузки истории алертов:', error);
+                document.getElementById('alert_list').innerHTML = '<p>❌ Ошибка загрузки</p>';
+            }
+        }
+        
+        // ========== ОБНОВЛЕНИЕ ПО КНОПКЕ ==========
+        async function updateData() {
+            try {
+                const userId = localStorage.getItem('user_id');
+                const urlParams = userId ? `?user_id=${userId}` : '';
+                
+                const response1 = await fetch(`/api/measurements?sensor_id=1&limit=1${urlParams}`);
+                const data1 = await response1.json();
+                if (data1.length > 0) {
+                    document.getElementById("temp").textContent = data1[0].value;
+                }
+                
+                const response2 = await fetch(`/api/measurements?sensor_id=2&limit=1${urlParams}`);
+                const data2 = await response2.json();
+                if (data2.length > 0) {
+                    document.getElementById("hum").textContent = data2[0].value;
+                }
+            } catch (error) {
+                console.error('Ошибка загрузки данных:', error);
+            }
+        }
+        
+        // ========== ИНИЦИАЛИЗАЦИЯ ==========
+        function init() {
+            // Создаём графики
+            tempChart = init_chart('tempChart', 'Температура (°C)', '#e74c3c', 10, 40);
+            humChart = init_chart('humChart', 'Влажность (%)', '#3498db', 0, 100);
+            
+            // Проверяем авторизацию ДО загрузки данных
+            const userId = localStorage.getItem('user_id');
+            if (!userId) {
+                window.location.href = '/';
+                return;
+            }
+            
+            // Загружаем всё
+            loadHistory(1, tempChart);
+            loadHistory(2, humChart);
+            connectWebSocket();
+            loadAlertsHistory();
+            updateData();
+        }
+        
+        // ========== ЗАПУСК ==========
+        init();
+    </script>
+</body>
 </html>

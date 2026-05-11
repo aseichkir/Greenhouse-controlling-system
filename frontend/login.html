@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>LogIn</title>
+</head>
+<body>
+    <div class="login_container">
+        <h1>Smart greenhouse</h1>
+        <h2>Вход в систему</h2>
+
+        <input type="email" id="email" placeholder="email" autocomplete="email">
+        <input type="password" id="password" placeholder="password" autocomplete="current-password">
+        <input type="text" id="otpCode" placeholder="code from Google Authenticator" autocomplete="off">
+
+        <button onclick="login()">Войти</button>
+
+        <div class="error" id="error"></div>
+
+        <div class="register_link">Нет аккаунта? <a href="/register">Зарегистрироваться</a></div>
+    </div>
+
+    <script>
+        async function login() {
+            const email = document.getElementById('email').value;
+            const password = document.getElementById('password').value;
+            const otpCode = document.getElementById('otpCode').value;
+            const errorDiv = document.getElementById('error');
+            
+            errorDiv.textContent = '';
+
+            if (!email || !password || !otpCode) {
+                errorDiv.textContent = 'Заполните все поля';
+                return;
+            }
+            
+            try {
+                const response = await fetch('/auth/login', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({email, password, otp_code: otpCode})
+                });
+                
+                const data = await response.json();
+                
+                if (response.ok) {
+                    localStorage.setItem('user_id', data.user_id);
+                    localStorage.setItem('user_email', data.email);
+                    window.location.href = '/dashboard?user_id=' + data.user_id;
+                } else {
+                    errorDiv.textContent = data.error || 'Ошибка входа';
+                }
+            } catch(error) {
+                errorDiv.textContent = 'Ошибка соединения с сервером';
+            }
+        }
+        
+        document.getElementById('otpCode').addEventListener('keypress', function(e) {
+            if (e.key == 'Enter') login();
+        });
+    </script>
+</body>
+</html>
