@@ -9,7 +9,7 @@ import asyncio
 import secrets
 import sqlite3
 import uvicorn
-from function import analyze_measurements
+from function import analyze_measurements,  get_last_n_measurements, get_last_temperature_humidity, calculate_heat_index, calculate_dew_point, linear_regression_predict
 
 app = FastAPI(title="Умнейшая система контроля теплицы")
 DB_Path = "greenhouse.db"
@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS users(
                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                    )
 ''')
+    try:
+        cursor.execute('ALTER TABLE measurements ADD COLUMN is_aggregated INTEGER DEFAULT 0')
+        print("✅ Добавлено поле is_aggregated")
+    except sqlite3.OperationalError:
+        pass  
     
     cursor.execute("SELECT COUNT(*) FROM sensors WHERE name='test'")
     if cursor.fetchone()[0]==0:
@@ -242,6 +247,69 @@ async def get_measurements(
         for row in rows
     ]
 
+def aggregate_old_data():
+    """Сжимает измерения старше 14 дней в средние значения по дням"""
+    conn = sqlite3.connect(DB_Path)
+    cursor = conn.cursor()
+    
+    
+    cursor.execute('''
+        SELECT DISTINCT DATE(timestamp) as day
+        FROM measurements
+        WHERE is_aggregated = 0 
+        AND timestamp < datetime('now', '-14 days')
+        ORDER BY day
+    ''')
+    
+    days = cursor.fetchall()
+    
+    aggregated_count = 0
+    
+    for (day,) in days:
+        
+        cursor.execute('''
+            SELECT 
+                sensor_id,
+                AVG(value) as avg_value,
+                COUNT(*) as cnt
+            FROM measurements
+            WHERE DATE(timestamp) = ? AND is_aggregated = 0
+            GROUP BY sensor_id
+        ''', (day,))
+        
+        stats = cursor.fetchall()
+        
+        
+        cursor.execute('''
+            DELETE FROM measurements 
+            WHERE DATE(timestamp) = ? AND is_aggregated = 0
+        ''', (day,))
+        
+        
+        for stat in stats:
+            sensor_id, avg_val, cnt = stat
+            cursor.execute('''
+                INSERT INTO measurements (sensor_id, value, timestamp, is_aggregated)
+                VALUES (?, ?, ?, ?)
+            ''', (sensor_id, round(avg_val, 2), f"{day} 12:00:00", 1))
+            aggregated_count += 1
+            print(f"📊 Агрегирован день {day}: датчик {sensor_id}, среднее={avg_val:.1f} ({cnt} записей)")
+    
+    conn.commit()
+    conn.close()
+    
+    if aggregated_count > 0:
+        print(f"🧹 Агрегация завершена: {aggregated_count} записей создано")
+    else:
+        print("📊 Нет данных для агрегации")
+
+async def schedule_aggregation():
+
+    while True:
+        
+        aggregate_old_data()
+        await asyncio.sleep(24 * 60 * 60) 
+
 @app.post("/auth/login")
 async def login(user: UserLogin):
     conn=sqlite3.connect(DB_Path)
@@ -348,8 +416,8 @@ async def get_alerts(request: Request):
     cursor.execute('''
         SELECT id, sensor_id, message, severity, is_solved, timestamp 
         FROM alerts 
+        WHERE is_solved=0           
         ORDER BY id DESC 
-        LIMIT 50
     ''')
     rows = cursor.fetchall()
     conn.close()
@@ -365,12 +433,78 @@ async def get_alerts(request: Request):
         for row in rows
     ]
 
+@app.patch("/api/alerts/{alert_id}/resolve")
+async def resolve_alert(alert_id: int, request: Request):
+    print(f"🔧 Получен запрос на решение алерта {alert_id}")
+    
+    
+    
+    
+    conn = sqlite3.connect(DB_Path)
+    cursor = conn.cursor()
+    
+    cursor.execute('''
+        UPDATE alerts 
+        SET is_solved = 1 
+        WHERE id = ? AND is_solved = 0
+    ''', (alert_id,))
+    
+    
+    
+    if cursor.rowcount == 0:
+        conn.close()
+        return {"error": "Alert not found or already solved"}, 404
+    
+    conn.commit()
+    conn.close()
+    
+    
+    
+    await ws_manager.broadcast({
+        "type": "alert_resolved",
+        "data": {
+            "id": alert_id
+        }
+    })
+    
+    return {"message": "Alert resolved successfully"}
+
+
 @app.get("/api/check_session")
 async def check_session(request: Request):
     user_id = get_current_user_id(request)
     if user_id and verify_user_exists(user_id):
         return {"authenticated": True, "user_id": user_id}
     return {"authenticated": False}, 401
+
+@app.get("/api/heat_index")
+async def get_heat_index():
+    temp, humidity = get_last_temperature_humidity()
+    hi = calculate_heat_index(temp, humidity)
+    return {"heat_index": hi}
+
+@app.get("/api/prediction")
+async def get_prediction():
+    # Прогноз температуры (sensor_id=1)
+    temp_values = get_last_n_measurements(1, 10)
+    temp_list = [row[0] for row in temp_values] if temp_values else []
+    temp_pred = linear_regression_predict(temp_list) if len(temp_list) >= 3 else None
+    
+    # Прогноз влажности (sensor_id=2)
+    hum_values = get_last_n_measurements(2, 10)
+    hum_list = [row[0] for row in hum_values] if hum_values else []
+    hum_pred = linear_regression_predict(hum_list) if len(hum_list) >= 3 else None
+    
+    return {
+        "temperature_prediction": temp_pred,
+        "humidity_prediction": hum_pred
+    }
+
+@app.get("/api/dew_point")
+async def get_dew_point():
+    temp, humidity = get_last_temperature_humidity()
+    dew = calculate_dew_point(temp, humidity)
+    return {"dew_point": dew}
 
 pwd_context=CryptContext(schemes=["sha256_crypt"], deprecated="auto")
 
@@ -388,5 +522,7 @@ def verify_totp(secret:str, code:str)->bool:
         return False
     return pyotp.TOTP(secret).verify(code)
 
-if __name__=="__main__":
+if __name__ == "__main__":
+
+    aggregate_old_data()
     uvicorn.run(app, host="localhost", port=8080, log_level="info")

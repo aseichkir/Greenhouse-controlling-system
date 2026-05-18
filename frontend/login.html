@@ -10,13 +10,13 @@
 
         <input type="email" id="email" placeholder="email" autocomplete="email">
         <input type="password" id="password" placeholder="password" autocomplete="current-password">
-        <input type="text" id="otpCode" placeholder="code from Google Authenticator" autocomplete="off">
+        <input type="text" id="otpCode" placeholder="complete the code from Google Authenticator" autocomplete="off">
 
         <button onclick="login()">Войти</button>
 
         <div class="error" id="error"></div>
 
-        <div class="register_link">Нет аккаунта? <a href="/register">Зарегистрироваться</a></div>
+        <div class="register_link">Нет аккаунта? <a href="/register"> Зарегистрироваться</a></div>
     </div>
 
     <script>
@@ -28,32 +28,48 @@
             
             errorDiv.textContent = '';
 
-            if (!email || !password || !otpCode) {
+            if (!email || !password || !otpCode){
                 errorDiv.textContent = 'Заполните все поля';
                 return;
             }
-            
+
             try {
                 const response = await fetch('/auth/login', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({email, password, otp_code: otpCode})
                 });
-                
+
                 const data = await response.json();
                 
+                // ========== ОТЛАДКА ==========
+                console.log('HTTP статус:', response.status);
+                console.log('Ответ сервера:', data);
+                console.log('data.user_id:', data.user_id);
+                console.log('data.id:', data.id);
+                // =============================
+
                 if (response.ok) {
-                    localStorage.setItem('user_id', data.user_id);
-                    localStorage.setItem('user_email', data.email);
-                    window.location.href = '/dashboard?user_id=' + data.user_id;
+                    // Пробуем получить user_id из разных возможных полей
+                    const userId = data.user_id || data.id;
+                    
+                    if (userId) {
+                        localStorage.setItem('user_id', userId);
+                        localStorage.setItem('user_email', data.email);
+                        window.location.href = '/dashboard?user_id=' + userId;
+                    } else {
+                        errorDiv.textContent = 'Ошибка: сервер не вернул ID пользователя';
+                        console.error('Нет user_id в ответе:', data);
+                    }
                 } else {
                     errorDiv.textContent = data.error || 'Ошибка входа';
                 }
             } catch(error) {
+                console.error('Ошибка запроса:', error);
                 errorDiv.textContent = 'Ошибка соединения с сервером';
             }
         }
-        
+
         document.getElementById('otpCode').addEventListener('keypress', function(e) {
             if (e.key == 'Enter') login();
         });

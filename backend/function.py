@@ -1,10 +1,13 @@
-# function.py
 import sqlite3
 from datetime import datetime, timedelta
 import math
+import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 DB_Path = "greenhouse.db"
 
+_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="GreenhouseWorker")
 
 def get_last_n_measurements(sensor_id, n, hours=None):
     """Получает последние n измерений для датчика"""
@@ -103,7 +106,8 @@ def check_changing_rate(measurements):
 
 
 
-async def insert_alert(sensor_id, alert, severity, ws_manager):
+def insert_alert_sync(sensor_id: int, message: str, severity: str):
+    
     conn = None
     try:
         conn = sqlite3.connect(DB_Path, timeout=10)
@@ -111,70 +115,43 @@ async def insert_alert(sensor_id, alert, severity, ws_manager):
         cursor.execute('''
             INSERT INTO alerts (sensor_id, message, severity, timestamp)
             VALUES (?, ?, ?, ?)
-        ''', (sensor_id, alert, severity, datetime.now()))
-        
-        alert_id = cursor.lastrowid  
+        ''', (sensor_id, message, severity, datetime.now()))
         conn.commit()
-        
-        print(f" Alert #{alert_id}: {alert}")
-        
-        if ws_manager:
-            await ws_manager.broadcast({
-                "type": "new_alert",
-                "data": {
-                    "id": alert_id,
-                    "sensor_id": sensor_id,
-                    "message": alert,
-                    "severity": severity,
-                    "is_solved": 0,
-                    "timestamp": datetime.now().isoformat()
-                }
-            })
+        print(f"[{threading.current_thread().name}] ⚠️ {message}")
+        return cursor.lastrowid
     except Exception as e:
         print(f"Ошибка при сохранении алерта: {e}")
+        return None
     finally:
         if conn:
             conn.close()
 
 
-async def analyze_measurements(id: int, sensor_id: int, value: float, ws_manager=None):
-    alert = None
-    severity = ''
+def analyze_sync(measurement_id: int, sensor_id: int, value: float):
+    print(f"[{threading.current_thread().name}] Анализ #{measurement_id}, sensor={sensor_id}, value={value}")
     
-    
+    # ========== 1. ПРОВЕРКА ГРАНИЦ ==========
     if sensor_id == 1:  # temperature
-        if value > 35:
-            alert = f" КРИТИЧНО! Температура {value}°C! Срочно проветрите!"
-            severity = 'critical'
-        elif value > 30:
-            alert = f" Высокая температура! {value}°C"
-            severity = 'warning'
-        elif value < 15:
-            alert = f" Низкая температура! {value}°C"
-            severity = 'warning'
-        elif value < 10:
-            alert = f" КРИТИЧНО! Низкая температура {value}°C! Включите обогрев!"
-            severity = 'critical'
+        if value > 29:
+            insert_alert_sync(sensor_id, f"🔴 КРИТИЧНО! Температура {value}°C! Срочно проветрите!", 'critical')
+        elif value > 28:
+            insert_alert_sync(sensor_id, f" Высокая температура! {value}°C", 'warning')
+        elif value < 19:
+            insert_alert_sync(sensor_id, f" Низкая температура! {value}°C", 'warning')
+        elif value < 18:
+            insert_alert_sync(sensor_id, f"🔴 КРИТИЧНО! Низкая температура {value}°C! Включите обогрев!", 'critical')
     
     if sensor_id == 2:  # humidity
-        if value > 85:
-            alert = f"💧 КРИТИЧНО! Высокая влажность {value}%! Включите осушитель!"
-            severity = 'critical'
+        if value > 80:
+            insert_alert_sync(sensor_id, f"🔴 КРИТИЧНО! Высокая влажность {value}%! Включите осушитель!", 'critical')
         elif value > 75:
-            alert = f"⚠️ Повышенная влажность {value}%"
-            severity = 'warning'
-        elif value < 35:
-            alert = f"💧 Низкая влажность {value}%! Включите увлажнитель!"
-            severity = 'warning'
-        elif value < 25:
-            alert = f"🔴 КРИТИЧНО! Экстремально низкая влажность {value}%!"
-            severity = 'critical'
+            insert_alert_sync(sensor_id, f" Повышенная влажность {value}%", 'warning')
+        elif value < 55:
+            insert_alert_sync(sensor_id, f" Низкая влажность {value}%! Включите увлажнитель!", 'warning')
+        elif value < 50:
+            insert_alert_sync(sensor_id, f"🔴 КРИТИЧНО! Экстремально низкая влажность {value}%!", 'critical')
     
-    if alert:
-        await insert_alert(sensor_id, alert, severity, ws_manager)
-        alert = None
-
-    
+    # ========== 2. АНАЛИЗ ТРЕНДА (только для температуры) ==========
     if sensor_id == 1:
         conn = None
         try:
@@ -192,29 +169,35 @@ async def analyze_measurements(id: int, sensor_id: int, value: float, ws_manager
                 values = [row[0] for row in rows]
                 v_new, v2, v3, v_old = values[0], values[1], values[2], values[3]
                 
-                # Повышение
                 if v_old < v3 < v2 < v_new:
-                    alert = f' Устойчивое повышение температуры (+{round(v_new - v_old, 1)}°C за 3 измерения)'
-                    severity = 'warning'
+                    trend_alert = f' Устойчивое повышение температуры (+{round(v_new - v_old, 1)}°C за 3 измерения)'
+                    cursor.execute('''
+                        INSERT INTO alerts (sensor_id, message, severity, timestamp)
+                        VALUES (?, ?, ?, ?)
+                    ''', (sensor_id, trend_alert, 'warning', datetime.now()))
+                    conn.commit()
+                    print(f"[{threading.current_thread().name}]  {trend_alert}")
                 
-                # Понижение
                 elif v_old > v3 > v2 > v_new:
-                    alert = f' Устойчивое понижение температуры ({round(v_old - v_new, 1)}°C за 3 измерения)'
-                    severity = 'warning'
-                
-                if alert:
-                    await insert_alert(sensor_id, alert, severity, ws_manager)
-                    alert = None
-            
+                    trend_alert = f' Устойчивое понижение температуры ({round(v_old - v_new, 1)}°C за 3 измерения)'
+                    cursor.execute('''
+                        INSERT INTO alerts (sensor_id, message, severity, timestamp)
+                        VALUES (?, ?, ?, ?)
+                    ''', (sensor_id, trend_alert, 'warning', datetime.now()))
+                    conn.commit()
+                    print(f"[{threading.current_thread().name}]  {trend_alert}")
             
             if len(rows) >= 6:
                 recent = [row[0] for row in rows[:6]]
-                rate = abs(recent[0] - recent[5]) / 5  # примерно градусов за измерение
+                rate = abs(recent[0] - recent[5]) / 5
                 if rate > 2.5:
-                    alert = f" БЫСТРОЕ изменение температуры! {round(rate, 1)}°C за последние 5 измерений"
-                    severity = 'warning'
-                    await insert_alert(sensor_id, alert, severity, ws_manager)
-                    alert = None
+                    rate_alert = f" БЫСТРОЕ изменение температуры! {round(rate, 1)}°C за последние 5 измерений"
+                    cursor.execute('''
+                        INSERT INTO alerts (sensor_id, message, severity, timestamp)
+                        VALUES (?, ?, ?, ?)
+                    ''', (sensor_id, rate_alert, 'warning', datetime.now()))
+                    conn.commit()
+                    print(f"[{threading.current_thread().name}]  {rate_alert}")
                     
         except Exception as e:
             print(f"Ошибка при анализе тренда: {e}")
@@ -222,50 +205,66 @@ async def analyze_measurements(id: int, sensor_id: int, value: float, ws_manager
             if conn:
                 conn.close()
     
-    
+    # вычисления для показателей
     try:
         temp, humidity = get_last_temperature_humidity()
         
         # Индекс жары
         heat_idx = calculate_heat_index(temp, humidity)
-        print(f"📊 Индекс жары: {temp}°C + {humidity}% → ощущается как {heat_idx}°C")
+        print(f"[{threading.current_thread().name}] 📊 Индекс жары: {temp}°C + {humidity}% → {heat_idx}°C")
         
-        if heat_idx > 35:
-            await insert_alert(0, f"🔥 Индекс жары {heat_idx}°C! Опасно для растений!", 'critical', ws_manager)
-        elif heat_idx > 30:
-            await insert_alert(0, f"⚠️ Высокий индекс жары: {heat_idx}°C", 'warning', ws_manager)
+        if heat_idx > 30:
+            insert_alert_sync(0, f" Индекс жары {heat_idx}°C! Опасно для растений!", 'critical')
+        elif heat_idx > 28:
+            insert_alert_sync(0, f" Высокий индекс жары: {heat_idx}°C", 'warning')
         
         # Точка росы
         dew_point = calculate_dew_point(temp, humidity)
-        print(f"💧 Точка росы: {dew_point}°C")
+        print(f"[{threading.current_thread().name}]  Точка росы: {dew_point}°C")
         
         if temp - dew_point < 3:
-            await insert_alert(0, f" Высокий риск конденсата! Температура близка к точке росы ({dew_point}°C)", 'warning', ws_manager)
+            insert_alert_sync(0, f" Высокий риск конденсата! Температура близка к точке росы ({dew_point}°C)", 'warning')
         
-        # Предсказание на основе регрессии
+        # Прогноз
         recent_temps = get_last_n_measurements(1, 10)
         if len(recent_temps) >= 5:
             temp_values = [row[0] for row in recent_temps]
             prediction = linear_regression_predict(temp_values)
             if prediction:
-                print(f" Прогноз следующего значения: {prediction}°C")
+                print(f"[{threading.current_thread().name}]  Прогноз: {prediction}°C")
                 
-                if prediction > 35:
-                    await insert_alert(0, f" Прогноз: температура может подняться до {prediction}°C!", 'warning', ws_manager)
-                elif prediction < 10:
-                    await insert_alert(0, f" Прогноз: температура может опуститься до {prediction}°C!", 'warning', ws_manager)
+                if prediction > 28:
+                    insert_alert_sync(0, f" Прогноз: температура может подняться до {prediction}°C!", 'warning')
+                elif prediction < 18:
+                    insert_alert_sync(0, f" Прогноз: температура может опуститься до {prediction}°C!", 'warning')
         
-        # Сравнение со средним за день
+        # Сравнение со средним за сутки
         avg_temp_24h = get_average(1, 24)
-        avg_hum_24h = get_average(2, 24)
-        
         if avg_temp_24h and abs(temp - avg_temp_24h) > 8:
-            await insert_alert(0, f" Аномалия! Текущая температура ({temp}°C) сильно отличается от средней за сутки ({avg_temp_24h}°C)", 'warning', ws_manager)
+            insert_alert_sync(0, f" Аномалия! Текущая температура ({temp}°C) сильно отличается от средней за сутки ({avg_temp_24h}°C)", 'warning')
         
+        avg_hum_24h = get_average(2, 24)
         if avg_hum_24h and abs(humidity - avg_hum_24h) > 25:
-            await insert_alert(0, f" Аномалия! Влажность ({humidity}%) сильно отличается от средней за сутки ({avg_hum_24h}%)", 'warning', ws_manager)
+            insert_alert_sync(0, f" Аномалия! Влажность ({humidity}%) сильно отличается от средней за сутки ({avg_hum_24h}%)", 'warning')
             
     except Exception as e:
         print(f"Ошибка при связанных вычислениях: {e}")
+
+async def analyze_measurements(measurement_id: int, sensor_id: int, value: float, ws_manager=None):
     
-    return alert
+    loop = asyncio.get_running_loop()
+    
+    # запускаем анализ в отдельном потоке
+    result = await loop.run_in_executor(_executor, analyze_sync, measurement_id, sensor_id, value)
+    
+    
+    if result and ws_manager:
+        await ws_manager.broadcast({
+            "type": "new_alert",
+            "data": {
+                "message": result,
+                "severity": "warning"  
+            }
+        })
+    
+    return result
